@@ -983,6 +983,7 @@ def get_cached_fleet_predictions(
     Uses @st.cache_data with ignored model/scaler hashing (_model, _scaler) to avoid
     re-running 100-engine neural network inference on every UI widget interaction.
     """
+    _sync_to_django_backend(test_df)
     return predict_module.predict_fleet_rul(
         test_df=test_df,
         model=_model,
@@ -990,6 +991,62 @@ def get_cached_fleet_predictions(
         metadata=_metadata,
     )
 
+
+
+def _sync_to_django_backend(test_df):
+    import json
+    import os
+    import urllib.request
+
+    user = os.environ.get("TURBOLIFE_API_USER")
+    password = os.environ.get("TURBOLIFE_API_PASS")
+    base_url = os.environ.get("TURBOLIFE_API_URL", "http://127.0.0.1:8000")
+    if not user or not password:
+        return
+
+    try:
+        login_req = urllib.request.Request(
+            f"{base_url}/api/v1/auth/login/",
+            data=json.dumps({"username": user, "password": password}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(login_req, timeout=3) as resp:
+            token = json.loads(resp.read().decode()).get("access")
+        if not token:
+            return
+    except Exception:
+        return
+
+    eng_col = "engine_id" if "engine_id" in test_df.columns else ("unit_nr" if "unit_nr" in test_df.columns else None)
+    cyc_col = "cycle" if "cycle" in test_df.columns else ("time_cycles" if "time_cycles" in test_df.columns else None)
+    if not eng_col or not cyc_col:
+        return
+
+    feature_cols = [f"setting_{i}" for i in range(1, 4)] + [f"sensor_{i}" for i in range(1, 22)]
+    for eng_id, grp in test_df.groupby(eng_col):
+        tail_grp = grp.sort_values(cyc_col).tail(30)
+        readings = []
+        for _, row in tail_grp.iterrows():
+            item = {"cycle": int(row[cyc_col])}
+            for col in feature_cols:
+                if col in tail_grp.columns:
+                    item[col] = float(row[col])
+            readings.append(item)
+        payload = {"engine_number": int(eng_id), "readings": readings}
+        try:
+            pred_req = urllib.request.Request(
+                f"{base_url}/api/v1/predictions/predict/",
+                data=json.dumps(payload).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {token}",
+                },
+                method="POST",
+            )
+            urllib.request.urlopen(pred_req, timeout=5).close()
+        except Exception:
+            continue
 
 # Cache 5: Friendly Sensor Label Formatter (Cached with @st.cache_data)
 @st.cache_data(show_spinner=False)
