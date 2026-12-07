@@ -25,3 +25,8 @@ Thumbs.db
 
 # Retain directory structure with .gitkeep
 !.gitkeep
+
+# Local environment and backend runtime artifacts
+.env
+backend/db_turbolife.sqlite3
+backend/staticfiles/
